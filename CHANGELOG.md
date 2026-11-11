@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.4 (2026-11-12)
+
+- Export runtime changes against the applied Git commit when the configuration clone has advanced independently, then merge into its current history. Preserve unapplied remote fields and deletions, local edits and whole-file removals, existing conflict choices and transaction retries. Reject missing or non-ancestor baselines before export and preserve uncommitted drafts.
+- 配置 clone 已提前接收新提交时，从已应用 Git 提交导出本机真实差异并合入当前历史，保留远端未应用字段与删除、本机编辑与整项删除，沿用原冲突选择及事务重试。缺失或非祖先基线在导出前拒绝，未提交草稿原样保留。
+
 ## 0.8.3 (2026-11-06)
 
 - Preserve prior portable shared values masked by explicit machine overlays during export, consistently across settings and profile configuration. Keep unmasked changes/deletions, original key order, initial-export exclusion and hard machine/local-plugin isolation. Reject invalid prior snapshots before changing the preset baseline.
