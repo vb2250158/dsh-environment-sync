@@ -20,11 +20,12 @@ test('two real Git clones preserve changes, resolve conflicts and resume failed 
     git(a, 'push', '-u', 'origin', 'main')
     git(root, 'clone', '--config', 'core.autocrlf=false', remote, b)
     const computers = [a, b].map(repository => ({ repository, home: join(repository, '..', repository === a ? 'home-a' : 'home-b'), profile: 'web' }))
-    let localA = 'theme: red\n', localB = '', fail = false
+    let localA = 'theme: red\n', localB = '', fail = false, applyingUpload
     const runA = upload => synchronizeEnvironment({ ...computers[0], upload, exportSnapshot: async () => writeFileSync(join(a, 'settings.yaml'), localA), applySnapshot: async () => { localA = readFileSync(join(a, 'settings.yaml'), 'utf8') } })
-    const runB = upload => synchronizeEnvironment({ ...computers[1], upload, exportSnapshot: async () => writeFileSync(join(b, 'settings.yaml'), localB), applySnapshot: async () => { if (fail) throw new Error('fixture installation failed'); localB = readFileSync(join(b, 'settings.yaml'), 'utf8') } })
+    const runB = upload => synchronizeEnvironment({ ...computers[1], upload, exportSnapshot: async () => writeFileSync(join(b, 'settings.yaml'), localB), applySnapshot: async ({ upload: mode }) => { applyingUpload = mode; if (fail) throw new Error('fixture installation failed'); localB = readFileSync(join(b, 'settings.yaml'), 'utf8') } })
     await runA(true)
     await runB(false)
+    assert.equal(applyingUpload, false)
     assert.equal(localB, 'theme: red\n')
     localA = 'theme: green\n'; localB = 'theme: yellow\n'
     await runA(true)
@@ -37,9 +38,11 @@ test('two real Git clones preserve changes, resolve conflicts and resume failed 
     await assert.rejects(runB(false), /fixture installation failed/)
     assert.equal(environmentState(computers[1].home, 'web').phase, 'applying')
     fail = false
-    await runB(false)
+    await runB(true)
+    assert.equal(applyingUpload, false)
     assert.equal(localB, 'theme: green\n')
     await runB(true)
+    assert.equal(applyingUpload, true)
     const head = git(b, 'rev-parse', 'HEAD')
     await runB(false)
     assert.equal(git(b, 'rev-parse', 'HEAD'), head)

@@ -28,7 +28,9 @@ function pickMachineSettings(settings, mask = MACHINE_SETTINGS) {
   const result = {}
   for (const [key, value] of Object.entries(mask)) {
     if (!Object.hasOwn(settings, key)) continue
-    result[key] = value === null ? settings[key] : pickMachineSettings(settings[key] ?? {}, value)
+    result[key] = value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? pickMachineSettings(settings[key] ?? {}, value)
+      : settings[key]
   }
   return result
 }
@@ -330,7 +332,7 @@ export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, prof
 }
 
 /** Validate all incoming files and decrypt credentials without changing the DSH home. */
-export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, profile = 'web', encryptionSecret, localOnly } = {}) {
+export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, profile = 'web', encryptionSecret, localOnly, preserveCurrentLocalSettings = false } = {}) {
   const dshHome = resolve(dshHomePath || join(homedir(), '.dsh'))
   localOnly ??= readMachineLocalSettings(dshHome)
   const safeProfile = requireProfile(profile)
@@ -349,7 +351,10 @@ export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, pro
     ? settingsFromProfile(await readText(join(profileDir, 'cordis.patch.yml')))
     : currentSource === '' ? {} : parseMapping(currentSource, 'Current DSH settings')
   const retainedSettings = Object.fromEntries([...localOnly.entryIds].filter(id => Object.hasOwn(currentSettings, id)).map(id => [id, currentSettings[id]]))
-  const localOverlay = deepMerge(deepMerge(pickMachineSettings(currentSettings), localOnly.settings), retainedSettings)
+  const configuredLocal = preserveCurrentLocalSettings
+    ? deepMerge(localOnly.settings, pickMachineSettings(currentSettings, localOnly.settings))
+    : localOnly.settings
+  const localOverlay = deepMerge(deepMerge(pickMachineSettings(currentSettings), configuredLocal), retainedSettings)
   const writes = profileConfig ? [] : [{ path: join(dshHome, 'settings.yaml'), contents: stringify(deepMerge(sharedSettings(snapshotSettings, MACHINE_SETTINGS), localOverlay)) }]
   const imported = {}
   imported.agentPresets = Object.hasOwn(manifest, 'agentPresets')

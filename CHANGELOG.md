@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.5 (2026-11-18)
+
+- Preserve current declared machine-local settings during publication so an older overlay cannot revert a model selected through Settings. Missing current values retain local defaults, explicit pull keeps the configured overlay, and retries use the persisted operation mode.
+- 发布时保留当前已声明的本机字段，避免旧 overlay 改回界面中的模型选择。缺少当前值时使用本机默认值，显式拉取仍应用配置中的 overlay，重试沿用持久化操作类型。
+
 ## 0.8.4 (2026-11-12)
 
 - Export runtime changes against the applied Git commit when the configuration clone has advanced independently, then merge into its current history. Preserve unapplied remote fields and deletions, local edits and whole-file removals, existing conflict choices and transaction retries. Reject missing or non-ancestor baselines before export and preserve uncommitted drafts.

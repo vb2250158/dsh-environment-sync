@@ -291,3 +291,66 @@ test('profile-config export removes dynamic local-overlay fields from both porta
     await assert.rejects(readFile(join(target, 'settings.yaml')), { code: 'ENOENT' })
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+for (const storage of ['profile-config', 'settings.yaml']) {
+  test(`${storage} publication retains current masked local settings and still applies shared changes`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-publish-current-local-'))
+    const source = join(root, 'source'), target = join(root, 'target'), data = join(root, 'data')
+    const options = { dshHomePath: source, dataRootPath: data, profile: 'web', encryptionSecret: 'synthetic-current-local-test-key' }
+    const incoming = {
+      'agent-default-model': { provider: 'shared-provider', model: 'shared-model', reasoningEffort: 'shared-effort' },
+      'runtime-fixture': { cache: { path: join(root, 'shared-cache'), ttlMs: 500, sharedMode: 'incoming' }, enabled: true, models: ['shared-model'], missing: 'shared-value', pageSize: 22 },
+    }
+    const current = {
+      'agent-default-model': { provider: 'current-provider', model: 'current-model', reasoningEffort: 'current-effort' },
+      'runtime-fixture': { cache: { path: join(root, 'current-cache'), ttlMs: 0, sharedMode: 'previous' }, enabled: false, models: [], pageSize: 7 },
+    }
+    const overlay = {
+      'agent-default-model': { provider: 'stale-provider', model: 'stale-model' },
+      'runtime-fixture': { cache: { path: join(root, 'stale-cache'), ttlMs: 999 }, enabled: true, models: ['stale-model'], missing: 'local-fallback' },
+    }
+    const rows = settings => Object.entries(settings).map(([id, config]) => ({ id, config }))
+    const readSettings = prepared => {
+      const targetPath = storage === 'profile-config' ? join(target, 'profiles/web/cordis.patch.yml') : join(target, 'settings.yaml')
+      const contents = prepared.writes.find(entry => entry.path === targetPath)?.contents
+      assert.equal(typeof contents, 'string')
+      const parsed = parse(contents)
+      return storage === 'profile-config' ? Object.fromEntries(parsed.filter(row => row.config !== undefined).map(row => [row.id, row.config])) : parsed
+    }
+    try {
+      await write(join(source, 'profiles/web/package.json'), JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }))
+      if (storage === 'profile-config') {
+        await write(join(source, 'profiles/web/cordis.patch.yml'), stringify(rows(incoming)))
+        await write(join(target, 'profiles/web/cordis.patch.yml'), stringify(rows(current)))
+      } else {
+        await write(join(source, 'settings.yaml'), stringify(incoming))
+        await write(join(target, 'settings.yaml'), stringify(current))
+      }
+      const overlayPath = join(target, 'private-sync.local.yaml')
+      await write(overlayPath, stringify(overlay))
+      await exportPrivateEnvironment(options)
+      const targetOptions = { ...options, dshHomePath: target }
+      const imported = readSettings(await preparePrivateEnvironment(targetOptions))
+      assert.equal(imported['agent-default-model'].provider, 'stale-provider')
+      assert.equal(imported['agent-default-model'].model, 'stale-model')
+      assert.equal(imported['runtime-fixture'].cache.ttlMs, 999)
+      assert.deepEqual(imported['runtime-fixture'].models, ['stale-model'])
+      const before = await readFile(storage === 'profile-config' ? join(target, 'profiles/web/cordis.patch.yml') : join(target, 'settings.yaml'), 'utf8')
+      const prepared = await preparePrivateEnvironment({ ...targetOptions, preserveCurrentLocalSettings: true })
+      const settings = readSettings(prepared)
+      assert.deepEqual(settings['agent-default-model'], { ...incoming['agent-default-model'], provider: 'current-provider', model: 'current-model' })
+      assert.deepEqual(settings['runtime-fixture'], {
+        cache: { path: join(root, 'current-cache'), ttlMs: 0, sharedMode: 'incoming' },
+        enabled: false, models: [], missing: 'local-fallback', pageSize: 22,
+      })
+      assert.equal(await readFile(overlayPath, 'utf8'), stringify(overlay))
+      assert.equal(await readFile(storage === 'profile-config' ? join(target, 'profiles/web/cordis.patch.yml') : join(target, 'settings.yaml'), 'utf8'), before)
+      await importPrivateEnvironment({ ...targetOptions, preserveCurrentLocalSettings: true })
+      const actual = storage === 'profile-config'
+        ? Object.fromEntries(parse(await readFile(join(target, 'profiles/web/cordis.patch.yml'), 'utf8')).map(row => [row.id, row.config]))
+        : parse(await readFile(join(target, 'settings.yaml'), 'utf8'))
+      assert.deepEqual(actual, settings)
+      assert.equal(await readFile(overlayPath, 'utf8'), stringify(overlay))
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+}
