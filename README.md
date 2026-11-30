@@ -1,5 +1,9 @@
 # dsh-environment-sync
 
+0.8.6 支持独立维护本机登录凭据。在本机 DSH Home 的 `private-sync.local.yaml` 添加 `preserveLocalCredentials: true`。接收仍验证共享密文和同步密钥，并保留本机的 `.credentials.yaml` 和 `plugins/subscriptions/auth.json`。上传保留原共享凭据和加密格式，本机凭据继续留在本机。此开关默认为关闭，须先加载 0.8.6，再按机器配置。
+
+Version 0.8.6 supports computers that manage their own credentials. Set `preserveLocalCredentials: true` in the DSH Home's `private-sync.local.yaml`. Receive still validates the encrypted snapshot and its key, and retains this computer's `.credentials.yaml` and `plugins/subscriptions/auth.json`. Publish retains the existing shared credentials and their encrypted format. The option defaults to off. Load 0.8.6 before enabling it on each computer.
+
 0.8.5 发布本机配置时，合并后的应用保留当前已存在的机器专属字段，包括在界面中新选的默认模型。声明中尚无当前值的字段继续使用本机 overlay 默认值，共享未遮罩字段照常合并。显式拉取应用仍采用本机 overlay；中断事务重试沿用原操作类型。
 
 Version 0.8.5 preserves existing machine-local field values when applying a publication, including a default model selected through Settings. Declared fields without a current value use their local overlay defaults, and unmasked shared fields still merge. Explicit pull retains the local overlay behavior. Interrupted operations resume with their original upload or pull mode.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.6 (2026-11-30)
+
+- Add a machine-local credential setting. Receive still validates shared ciphertext and applies shared settings. Publish keeps the existing shared ciphertext. Both preserve locally managed credentials when enabled.
+- 增加本机凭据保留选项。接收仍验证共享密文并应用共享设置。上传保留原有共享密文。启用后两项操作均保留本机管理的凭据。
+
 ## 0.8.5 (2026-11-18)
 
 - Preserve current declared machine-local settings during publication so an older overlay cannot revert a model selected through Settings. Missing current values retain local defaults, explicit pull keeps the configured overlay, and retries use the persisted operation mode.

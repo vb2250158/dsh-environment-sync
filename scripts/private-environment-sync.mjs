@@ -188,7 +188,7 @@ function orderedSettings(settings, previous) {
 
 /** Compute portable settings without reading or writing Home; explicit local overrides retain prior portable shared values. */
 export function exportSharedSettings({ settings, previous = {}, localOnly }) {
-  const hardMask = { ...MACHINE_SETTINGS, localOnlyPlugins: null, ...Object.fromEntries([...localOnly.names, ...localOnly.entryIds].map(id => [id, null])) }
+  const hardMask = { ...MACHINE_SETTINGS, localOnlyPlugins: null, preserveLocalCredentials: null, ...Object.fromEntries([...localOnly.names, ...localOnly.entryIds].map(id => [id, null])) }
   const current = sharedSettings(sharedSettings(settings, hardMask), localOnly.settingsMask)
   const portable = sharedSettings(deepMerge(current, retainedOverlaySettings(previous, localOnly.settings)), hardMask)
   return orderedSettings(portable, deepMerge(previous, settings))
@@ -253,7 +253,18 @@ function settingsFromProfile(source) {
   return Object.fromEntries(rows.filter(row => typeof row?.id === 'string' && row.config !== null && typeof row.config === 'object' && !Array.isArray(row.config)).map(row => [row.id, row.config]))
 }
 
-/** Export complete portable DSH configuration into a separate private data directory. */
+async function exportSharedCredentials(dshHome, path, encryptionSecret) {
+  const files = Object.fromEntries(await Promise.all(CREDENTIAL_FILES.map(async file => [file, (await readText(join(dshHome, file))) || null])))
+  const contents = JSON.stringify({ schemaVersion: 1, files })
+  const secret = encryptionKey(dshHome, encryptionSecret)
+  if (existsSync(path)) {
+    const existing = JSON.parse(await readText(path, true))
+    if (decryptCredentials(existing, secret) === contents) return
+  }
+  await writeAtomic(path, `${JSON.stringify(encryptCredentials(contents, secret), null, 2)}\n`, 0o600)
+}
+
+/** Export portable DSH configuration, retaining the shared credential snapshot when opted out. */
 export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, profile = 'web', encryptionSecret, localOnly } = {}) {
   const dshHome = resolve(dshHomePath || join(homedir(), '.dsh'))
   localOnly ??= readMachineLocalSettings(dshHome)
@@ -300,24 +311,13 @@ export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, prof
     await writeAtomic(paths[key], stringify(portable))
   }
 
-  const credentialFiles = Object.fromEntries(await Promise.all(CREDENTIAL_FILES.map(async path => [path, (await readText(join(dshHome, path))) || null])))
-  const credentialsSource = JSON.stringify({ schemaVersion: 1, files: credentialFiles })
-  let credentials = false
-  if (credentialsSource !== '') {
-    const secret = encryptionKey(dshHome, encryptionSecret)
-    let unchanged = false
-    if (existsSync(paths.credentials)) {
-      const existing = JSON.parse(await readText(paths.credentials, true))
-      unchanged = decryptCredentials(existing, secret) === credentialsSource
-    }
-    if (!unchanged) await writeAtomic(paths.credentials, `${JSON.stringify(encryptCredentials(credentialsSource, secret), null, 2)}
-`, 0o600)
-    credentials = true
-  }
+  if (!localOnly.preserveLocalCredentials) await exportSharedCredentials(dshHome, paths.credentials, encryptionSecret)
+  const credentials = !localOnly.preserveLocalCredentials || previousManifest.included?.credentials === true
+  const credentialsFormat = localOnly.preserveLocalCredentials ? previousManifest.credentialsFormat : 'files-v1'
 
   const manifest = {
     schemaVersion: PRIVATE_ENVIRONMENT_SCHEMA_VERSION,
-    credentialsFormat: 'files-v1',
+    ...(credentialsFormat === undefined ? {} : { credentialsFormat }),
     ...(profileConfig ? { settingsStorage: 'profile-config' } : {}),
     agentPresets,
     deleted,
@@ -344,7 +344,7 @@ export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, pro
   }
   paths = privateEnvironmentPaths(dataRootPath, manifest.profile)
 
-  const snapshotSettings = sharedSettings(normalizeSettings(parseMapping(await readText(paths.settings, true), 'Private DSH settings')), { localOnlyPlugins: null, ...Object.fromEntries([...localOnly.entryIds].map(id => [id, null])) })
+  const snapshotSettings = sharedSettings(normalizeSettings(parseMapping(await readText(paths.settings, true), 'Private DSH settings')), { localOnlyPlugins: null, preserveLocalCredentials: null, ...Object.fromEntries([...localOnly.entryIds].map(id => [id, null])) })
   const currentSource = await readText(join(dshHome, 'settings.yaml'))
   const profileConfig = manifest.settingsStorage === 'profile-config' || (currentSource === '' && existsSync(join(dshHome, 'settings.yaml.imported')))
   const currentSettings = currentSource === '' && profileConfig
@@ -412,13 +412,13 @@ export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, pro
           if (path.endsWith('.yaml')) parseMapping(value, 'Private credentials')
           else JSON.parse(value)
         }
-        writes.push({ path: join(dshHome, path), contents: value, mode: 0o600 })
+        if (!localOnly.preserveLocalCredentials) writes.push({ path: join(dshHome, path), contents: value, mode: 0o600 })
       }
     } else if (manifest.credentialsFormat === undefined) {
       parseMapping(contents, 'Private credentials')
-      writes.push({ path: join(dshHome, '.credentials.yaml'), contents, mode: 0o600 })
+      if (!localOnly.preserveLocalCredentials) writes.push({ path: join(dshHome, '.credentials.yaml'), contents, mode: 0o600 })
     } else throw new Error('Unsupported credential format')
-    credentials = true
+    credentials = !localOnly.preserveLocalCredentials
   }
   return { paths, manifest, writes, imported: { settings: true, credentials, ...imported } }
 }
