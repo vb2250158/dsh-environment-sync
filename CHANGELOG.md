@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.7 (2026-11-30)
+
+- Keep selected shared plugin pins on a single computer while retaining the Git baseline pin and inventory records during upload.
+- 允许单台电脑保留指定共享插件的本机固定版本，上传时沿用 Git 基线中的固定版本及安装清单项。
+
 ## 0.8.6 (2026-11-30)
 
 - Add a machine-local credential setting. Receive still validates shared ciphertext and applies shared settings. Publish keeps the existing shared ciphertext. Both preserve locally managed credentials when enabled.

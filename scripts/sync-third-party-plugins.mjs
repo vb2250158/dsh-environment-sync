@@ -1,7 +1,7 @@
 /** Record and reproduce portable DSH profile plugins. */
 
 import spawn from 'cross-spawn'
-import { readMachineLocalSettings } from '../lib/local-only-plugins.js'
+import { readMachineLocalSettings, retainSharedPluginPins } from '../lib/local-only-plugins.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import lockfile from 'proper-lockfile'
@@ -211,7 +211,10 @@ export function emptyThirdPartyManifest(profile = 'web') {
 
 export function readThirdPartyManifest(path, profile = 'web') {
   if (!existsSync(path)) return emptyThirdPartyManifest(profile)
-  const value = readJson(path, 'Plugin manifest')
+  return normalizeThirdPartyManifest(readJson(path, 'Plugin manifest'), profile)
+}
+
+function normalizeThirdPartyManifest(value, profile) {
   if (value.schemaVersion !== 2 && value.schemaVersion !== THIRD_PARTY_MANIFEST_SCHEMA_VERSION) throw new Error(`Unsupported plugin manifest schema: ${String(value.schemaVersion)}`)
   if (value.profile !== undefined && !profilesShareEnvironment(value.profile, profile)) throw new Error(`Plugin manifest profile does not match ${profile}`)
   if (!Array.isArray(value.plugins)) throw new Error('Plugin manifest plugins must be an array')
@@ -248,10 +251,11 @@ export function readInstalledThirdPartyPlugins(profileDir, { includeManager = fa
     .filter(value => value !== null)
 }
 
-/** Validate installed sources and build a portable manifest without writing files. */
-export function prepareThirdPartyPlugins({ profileDir, profile = 'web', localOnly = readMachineLocalSettings(dirname(dirname(resolve(profileDir)))) }) {
-  const installed = readInstalledThirdPartyPlugins(profileDir, { includeManager: true }).filter(plugin => !localOnly.names.has(plugin.name))
-  const plugins = installed.map(plugin => {
+/** Build a portable manifest without writing files; a supplied repository retains its shared pins. */
+export function prepareThirdPartyPlugins({ profileDir, repositoryPath, profile = 'web', localOnly = readMachineLocalSettings(dirname(dirname(resolve(profileDir)))) }) {
+  const pins = repositoryPath === undefined ? undefined : localOnly.pins
+  const installed = readInstalledThirdPartyPlugins(profileDir, { includeManager: true }).filter(plugin => !localOnly.names.has(plugin.name) && !pins?.has(plugin.name))
+  let plugins = installed.map(plugin => {
     const specifier = portableSpecifier(plugin.name, plugin.requested, plugin.version)
     const repositoryOwner = githubRepositoryOwner(specifier)
     const author = plugin.author ?? repositoryOwner
@@ -266,6 +270,12 @@ export function prepareThirdPartyPlugins({ profileDir, profile = 'web', localOnl
       description: plugin.description,
     }
   })
+  if (pins?.size) {
+    const path = manifestPath(repositoryPath)
+    const previous = existsSync(path) ? readJson(path, 'Plugin manifest') : emptyThirdPartyManifest(profile)
+    normalizeThirdPartyManifest(previous, profile)
+    plugins = retainSharedPluginPins(plugins, previous.plugins, pins, plugin => plugin.name)
+  }
   return { schemaVersion: THIRD_PARTY_MANIFEST_SCHEMA_VERSION, profile: profileName(profile), plugins }
 }
 
@@ -290,7 +300,7 @@ function staleManagedPlugins(profileDir, installed, desiredNames, profile, local
   const path = join(resolve(profileDir), PLUGIN_BASELINE_FILENAME)
   const baseline = existsSync(path) ? readThirdPartyManifest(path, profile).plugins : []
   return installed.filter(plugin => {
-    if (plugin.name === PRIVATE_PLUGIN_PACKAGE_NAME || localOnly.names.has(plugin.name)) return false
+    if (plugin.name === PRIVATE_PLUGIN_PACKAGE_NAME || localOnly.names.has(plugin.name) || localOnly.pins?.has(plugin.name)) return false
     if (desiredNames.has(plugin.name)) return false
     const previous = baseline.find(record => record.name === plugin.name)
     if (previous === undefined) return false
@@ -462,7 +472,7 @@ async function applyThirdPartyPlugins({ profileDir, repositoryPath, sourceRoot =
   const safeProfile = profileName(profile)
   if (!existsSync(manifestPath(repositoryPath))) throw new Error('Plugin manifest is missing; no plugins were changed')
   const manifest = readThirdPartyManifest(manifestPath(repositoryPath), safeProfile)
-  manifest.plugins = manifest.plugins.filter(plugin => !localOnly.names.has(plugin.name))
+  manifest.plugins = manifest.plugins.filter(plugin => !localOnly.names.has(plugin.name) && !localOnly.pins?.has(plugin.name))
   const installed = readInstalledThirdPartyPlugins(profileDir, { includeManager: true })
   const initialManifest = profileManifest(profileDir)
   const initialDependencies = new Set(Object.keys({ ...initialManifest.dependencies, ...initialManifest.devDependencies }))
@@ -678,7 +688,7 @@ export async function syncThirdPartyPlugins(options) {
     // Validate source and deletion conflicts before saving a new recovery point.
     const installed = readInstalledThirdPartyPlugins(profileDir)
     const manifest = readThirdPartyManifest(manifestPath(options.repositoryPath), options.profile ?? 'web')
-    manifest.plugins = manifest.plugins.filter(plugin => !localOnly.names.has(plugin.name))
+    manifest.plugins = manifest.plugins.filter(plugin => !localOnly.names.has(plugin.name) && !localOnly.pins?.has(plugin.name))
     staleManagedPlugins(profileDir, installed, new Set(manifest.plugins.map(plugin => plugin.name)), options.profile ?? 'web', localOnly)
     const packageManifests = await preflightGitPlugins(profileDir, manifest.plugins, readInstalledThirdPartyPlugins(profileDir, { includeManager: true }), options.spawnCommand ?? spawn)
     const previous = Object.fromEntries(RESTORE_FILES.map(name => [name, existsSync(join(profileDir, name)) ? readFileSync(join(profileDir, name), 'utf8') : null]))

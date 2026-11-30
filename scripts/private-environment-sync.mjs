@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseDocument, stringify } from 'yaml'
 import { exportAgentPresets, prepareAgentPresets } from '../lib/agent-preset-sync.js'
 import { profilesShareEnvironment } from './sync-third-party-plugins.mjs'
-import { readMachineLocalSettings, selectLocalPatchRows } from '../lib/local-only-plugins.js'
+import { readMachineLocalSettings, retainSharedPluginPins, selectLocalPatchRows } from '../lib/local-only-plugins.js'
 
 export const PRIVATE_ENVIRONMENT_SCHEMA_VERSION = 2
 export const PRIVATE_SYNC_KEY_FILENAME = 'private-sync.key'
@@ -188,7 +188,7 @@ function orderedSettings(settings, previous) {
 
 /** Compute portable settings without reading or writing Home; explicit local overrides retain prior portable shared values. */
 export function exportSharedSettings({ settings, previous = {}, localOnly }) {
-  const hardMask = { ...MACHINE_SETTINGS, localOnlyPlugins: null, preserveLocalCredentials: null, ...Object.fromEntries([...localOnly.names, ...localOnly.entryIds].map(id => [id, null])) }
+  const hardMask = { ...MACHINE_SETTINGS, localOnlyPlugins: null, preserveLocalCredentials: null, preserveLocalPluginPins: null, ...Object.fromEntries([...localOnly.names, ...localOnly.entryIds].map(id => [id, null])) }
   const current = sharedSettings(sharedSettings(settings, hardMask), localOnly.settingsMask)
   const portable = sharedSettings(deepMerge(current, retainedOverlaySettings(previous, localOnly.settings)), hardMask)
   return orderedSettings(portable, deepMerge(previous, settings))
@@ -277,7 +277,6 @@ export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, prof
     ? settingsFromProfile(await readText(join(profileDir, 'cordis.patch.yml')))
     : parseMapping(settingsSource, 'DSH settings')
   const profileManifest = JSON.parse(await readText(join(profileDir, 'package.json'), true))
-  const inventory = profileInventory(profileManifest, localOnly)
   const previousManifestSource = await readText(paths.manifest)
   const previousManifest = previousManifestSource === '' ? {} : JSON.parse(previousManifestSource)
   let previousSettings = {}
@@ -285,6 +284,9 @@ export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, prof
     if (![1, PRIVATE_ENVIRONMENT_SCHEMA_VERSION].includes(previousManifest.schemaVersion) || !profilesShareEnvironment(previousManifest.profile, safeProfile) || previousManifest.included?.settings !== true) throw new TypeError('Previous shared environment manifest is invalid for this profile')
     previousSettings = normalizeSettings(parseMapping(await readText(paths.settings, true), 'Previous shared DSH settings'))
   }
+  const inventory = profileInventory(profileManifest, localOnly)
+  const bundles = retainSharedPluginPins(inventory.bundles, previousManifest.bundles ?? [], localOnly.pins, name => name)
+  const dependencies = retainSharedPluginPins(inventory.dependencies, previousManifest.dependencies ?? [], localOnly.pins, entry => entry.name)
   const portableSettings = exportSharedSettings({ settings: effectiveSettings, previous: previousSettings, localOnly })
   const agentPresets = await exportAgentPresets(dshHome, paths.root, previousManifest.agentPresets)
 
@@ -322,8 +324,8 @@ export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, prof
     agentPresets,
     deleted,
     profile: safeProfile,
-    bundles: inventory.bundles,
-    dependencies: inventory.dependencies,
+    bundles,
+    dependencies,
     settingsNamespaces: Object.keys(portableSettings).sort(),
     included: { settings: true, credentials, ...included },
   }
@@ -344,7 +346,7 @@ export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, pro
   }
   paths = privateEnvironmentPaths(dataRootPath, manifest.profile)
 
-  const snapshotSettings = sharedSettings(normalizeSettings(parseMapping(await readText(paths.settings, true), 'Private DSH settings')), { localOnlyPlugins: null, preserveLocalCredentials: null, ...Object.fromEntries([...localOnly.entryIds].map(id => [id, null])) })
+  const snapshotSettings = sharedSettings(normalizeSettings(parseMapping(await readText(paths.settings, true), 'Private DSH settings')), { localOnlyPlugins: null, preserveLocalCredentials: null, preserveLocalPluginPins: null, ...Object.fromEntries([...localOnly.entryIds].map(id => [id, null])) })
   const currentSource = await readText(join(dshHome, 'settings.yaml'))
   const profileConfig = manifest.settingsStorage === 'profile-config' || (currentSource === '' && existsSync(join(dshHome, 'settings.yaml.imported')))
   const currentSettings = currentSource === '' && profileConfig

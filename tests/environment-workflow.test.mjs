@@ -7,6 +7,7 @@ import test from 'node:test'
 import { chooseEnvironmentConflict, environmentState, synchronizeEnvironment } from '../lib/environment-workflow.js'
 import { importPrivateEnvironmentRepository, publishPrivateEnvironmentRepository } from '../lib/private-plugin-manager.js'
 import { importPrivateEnvironment } from '../scripts/private-environment-sync.mjs'
+import { prepareThirdPartyPlugins } from '../scripts/sync-third-party-plugins.mjs'
 
 test('two real Git clones preserve changes, resolve conflicts and resume failed application', async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-git-workflow-'))
@@ -171,5 +172,89 @@ test('a credential-local computer receives and publishes through the applied Git
     await importPrivateEnvironment({ dshHomePath: target.home, dataRootPath: target.repository, encryptionSecret })
     assert.equal(read(target, credentials), 'fixture: shared-next\n')
     assert.throws(() => read(target, subscriptions), { code: 'ENOENT' })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+
+test('normal receive and publish keep divergent local pins and upstream shared records', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-shared-pin-git-'))
+  const remote = join(root, 'remote.git')
+  const a = join(root, 'a'), b = join(root, 'b')
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const computer = (repository, name) => ({ repository, home: join(root, name), profile: 'web' })
+  const source = computer(a, 'source-home'), target = computer(b, 'target-home')
+  const held = 'fixture-held', removed = 'fixture-removed', remoteOnly = 'fixture-remote-only'
+  const manager = 'dsh-environment-sync'
+  const heldNames = [held, removed, remoteOnly]
+  const write = (home, file, contents) => {
+    const path = join(home, file)
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(path, contents)
+  }
+  const json = (home, file, value) => write(home, file, JSON.stringify(value, null, 2) + '\n')
+  const install = ({ home }, versions, bundles = Object.keys(versions)) => {
+    json(home, 'profiles/web/package.json', { dependencies: versions, dsh: { profile: { bundles } } })
+    for (const [name, version] of Object.entries(versions)) {
+      json(home, 'profiles/web/node_modules/' + name + '/package.json', { name, version, type: 'module', main: 'index.js', dsh: { bundle: { patch: './cordis.patch.yml' } } })
+      write(home, 'profiles/web/node_modules/' + name + '/index.js', 'export {}\n')
+    }
+  }
+  const run = ({ home, repository, profile }, upload) => {
+    const config = { dataRemoteUrl: remote, dataLocalPath: repository }
+    return (upload ? publishPrivateEnvironmentRepository : importPrivateEnvironmentRepository)(config, { dshHome: home, profile })
+  }
+  const shared = file => JSON.parse(git(remote, 'show', 'main:' + file))
+  const pinRows = () => shared('config/plugins.json').plugins.filter(entry => heldNames.includes(entry.name))
+  const inventory = () => {
+    const manifest = shared('environment.json')
+    return {
+      dependencies: manifest.dependencies.filter(entry => heldNames.includes(entry.name)),
+      bundles: manifest.bundles.filter(name => heldNames.includes(name)),
+    }
+  }
+  try {
+    mkdirSync(remote)
+    git(remote, 'init', '--bare', '--initial-branch=main')
+    git(root, 'clone', '--config', 'core.autocrlf=false', remote, a)
+    git(a, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '--allow-empty', '-m', 'initial')
+    git(a, 'push', '-u', 'origin', 'main')
+    const localVersions = { [held]: '9.0.0', [removed]: '8.0.0', 'fixture-ordinary': '1.0.0', [manager]: '0.8.7' }
+    const localBundles = [removed, 'fixture-ordinary', manager]
+    install(source, { [held]: '1.0.0', [removed]: '1.0.0', 'fixture-ordinary': '1.0.0', [manager]: '0.8.5' })
+    install(target, localVersions, localBundles)
+    write(source.home, 'settings.yaml', 'appearance:\n  theme: dark\n')
+    for (const machine of [source, target]) write(machine.home, 'private-sync.key', 'synthetic-shared-pin-key\n')
+    const protect = names => write(target.home, 'private-sync.local.yaml', 'preserveLocalPluginPins: [' + names.join(', ') + ']\n')
+    protect([...heldNames, manager])
+    assert.equal((await run(source, true)).operation.state, 'succeeded')
+    git(root, 'clone', '--config', 'core.autocrlf=false', remote, b)
+    assert.equal((await run(target, false)).operation.state, 'succeeded')
+
+    install(source, { [held]: '2.0.0', [remoteOnly]: '3.0.0', 'fixture-ordinary': '1.0.0', [manager]: '0.8.5' }, [held, held, remoteOnly, 'fixture-ordinary', manager])
+    assert.equal((await run(source, true)).operation.state, 'succeeded')
+    const heldSharedRows = pinRows()
+    const heldInventory = inventory()
+    assert.deepEqual(heldSharedRows.map(({ name, version }) => [name, version]), [[held, '2.0.0'], [remoteOnly, '3.0.0']])
+    assert.deepEqual(heldInventory.bundles, [held, held, remoteOnly])
+    git(b, 'pull', '--ff-only')
+    const prepared = prepareThirdPartyPlugins({ profileDir: join(target.home, 'profiles/web'), repositoryPath: b })
+    assert.deepEqual(prepared.plugins.filter(entry => heldNames.includes(entry.name)), heldSharedRows)
+    assert.equal(prepared.plugins.find(entry => entry.name === manager).version, '0.8.5')
+    assert.equal(git(b, 'status', '--porcelain'), '')
+    write(target.home, 'settings.yaml', 'appearance:\n  theme: light\n')
+    assert.equal((await run(target, false)).operation.state, 'succeeded')
+    assert.deepEqual(JSON.parse(readFileSync(join(target.home, 'profiles/web/package.json'), 'utf8')), {
+      dependencies: localVersions, dsh: { profile: { bundles: localBundles } },
+    })
+    protect(heldNames)
+    assert.equal((await run(target, true)).operation.state, 'succeeded')
+    assert.equal(shared('config/plugins.json').plugins.find(entry => entry.name === manager).version, '0.8.7')
+    assert.deepEqual(pinRows(), heldSharedRows)
+    assert.deepEqual(inventory(), heldInventory)
+    assert.equal(git(remote, 'show', 'main:settings.yaml'), 'appearance:\n  theme: light')
+    assert.equal(git(remote, 'ls-tree', '--name-only', 'main', 'private-sync.local.yaml'), '')
+    const state = environmentState(target.home, 'web')
+    assert.equal(state.phase, 'ready')
+    assert.equal(state.appliedCommit, git(remote, 'rev-parse', 'main'))
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

@@ -1,5 +1,9 @@
 # dsh-environment-sync
 
+0.8.7 支持在本机 DSH Home 的 `private-sync.local.yaml` 中使用 `preserveLocalPluginPins: [example-plugin]`。列出的共享插件保留本机现有安装和启用状态。发布沿用 Git 基线里的插件固定来源及其环境依赖和 bundle 记录。远端新增或删除记录照常合并，不会借本机安装补写或复原缺失记录。本机尚未安装的条目继续留空，普通设置同步照常运行。默认无保留项，不能与 `localOnlyPlugins` 重复声明。
+
+Version 0.8.7 accepts `preserveLocalPluginPins: [example-plugin]` in the DSH Home `private-sync.local.yaml`. Listed shared plugins keep their local installation and enabled bundle state. Publish retains their shared pin, environment dependency and bundle records from the Git baseline. Remote additions and deletions still merge, and publish does not add missing shared records from local installations. Missing local installations remain absent. Normal settings synchronization continues. The list is empty by default and cannot overlap `localOnlyPlugins`.
+
 0.8.6 支持独立维护本机登录凭据。在本机 DSH Home 的 `private-sync.local.yaml` 添加 `preserveLocalCredentials: true`。接收仍验证共享密文和同步密钥，并保留本机的 `.credentials.yaml` 和 `plugins/subscriptions/auth.json`。上传保留原共享凭据和加密格式，本机凭据继续留在本机。此开关默认为关闭，须先加载 0.8.6，再按机器配置。
 
 Version 0.8.6 supports computers that manage their own credentials. Set `preserveLocalCredentials: true` in the DSH Home's `private-sync.local.yaml`. Receive still validates the encrypted snapshot and its key, and retains this computer's `.credentials.yaml` and `plugins/subscriptions/auth.json`. Publish retains the existing shared credentials and their encrypted format. The option defaults to off. Load 0.8.6 before enabling it on each computer.
