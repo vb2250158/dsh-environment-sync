@@ -52,6 +52,15 @@ test('one declaration excludes package, bundle, settings and both patches; impor
     assert.equal(patch.some(p => p.id === 'localOnlyPlugins'), false)
     assert.match(await readFile(join(home, 'cordis.patch.yml'), 'utf8'), /machine-home-only/)
     assert.deepEqual(readMachineLocalSettings(home).plugins, [local])
+    for (const invalid of [
+      { preserveLocalProfileEntries: ['duplicate', 'duplicate'] },
+      { preserveLocalProfileEntries: [local.entryIds[0]], localOnlyPlugins: [local] },
+      { preserveLocalProfileEntries: ['webserver'] },
+      { preserveLocalProfileEntries: ['__proto__'] },
+    ]) {
+      await write(join(home, 'private-sync.local.yaml'), stringify(invalid))
+      assert.throws(() => readMachineLocalSettings(home), /preserveLocalProfileEntries/)
+    }
     await write(join(home, 'private-sync.local.yaml'), '')
     assert.deepEqual(readMachineLocalSettings(home).plugins, [])
   } finally { await rm(root, { recursive: true, force: true }) }

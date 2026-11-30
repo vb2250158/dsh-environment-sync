@@ -17,6 +17,7 @@ export const PRIVATE_SYNC_LOCAL_SETTINGS_FILENAME = 'private-sync.local.yaml'
 const PACKAGE_ROOT = resolve(fileURLToPath(new URL('../', import.meta.url)))
 const PROFILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 const CREDENTIAL_FILES = ['.credentials.yaml', 'plugins/subscriptions/auth.json']
+const MACHINE_DECLARATIONS = { localOnlyPlugins: null, preserveLocalCredentials: null, preserveLocalPluginPins: null, preserveLocalProfileEntries: null }
 const MACHINE_SETTINGS = {
   'nas-workspace-support': null,
   'emotional-role-workbench': null,
@@ -188,9 +189,12 @@ function orderedSettings(settings, previous) {
 
 /** Compute portable settings without reading or writing Home; explicit local overrides retain prior portable shared values. */
 export function exportSharedSettings({ settings, previous = {}, localOnly }) {
-  const hardMask = { ...MACHINE_SETTINGS, localOnlyPlugins: null, preserveLocalCredentials: null, preserveLocalPluginPins: null, ...Object.fromEntries([...localOnly.names, ...localOnly.entryIds].map(id => [id, null])) }
+  const hardMask = { ...MACHINE_SETTINGS, ...MACHINE_DECLARATIONS, ...Object.fromEntries([...localOnly.names, ...localOnly.entryIds, ...(localOnly.profileEntryIds ?? [])].map(id => [id, null])) }
   const current = sharedSettings(sharedSettings(settings, hardMask), localOnly.settingsMask)
   const portable = sharedSettings(deepMerge(current, retainedOverlaySettings(previous, localOnly.settings)), hardMask)
+  for (const id of localOnly.profileEntryIds ?? []) {
+    if (Object.hasOwn(previous, id)) portable[id] = structuredClone(previous[id])
+  }
   return orderedSettings(portable, deepMerge(previous, settings))
 }
 
@@ -248,9 +252,67 @@ function profileInventory(manifest, localOnly) {
 
 /** Read literal profile entry values after DSH moves settings into its patch. */
 function settingsFromProfile(source) {
-  const rows = source === '' ? [] : parseDocument(source).toJS()
-  if (!Array.isArray(rows)) throw new TypeError('Profile patch must be an array')
+  const rows = profilePatchRows(source)
   return Object.fromEntries(rows.filter(row => typeof row?.id === 'string' && row.config !== null && typeof row.config === 'object' && !Array.isArray(row.config)).map(row => [row.id, row.config]))
+}
+
+function profilePatchRows(source) {
+  if (source === '') return []
+  const document = parseDocument(source)
+  if (document.errors.length) throw new TypeError('Invalid profile patch YAML')
+  const rows = document.toJS()
+  if (!Array.isArray(rows)) throw new TypeError('Profile patch must be an array')
+  return rows
+}
+
+function validateProfileEntryOwnership(rows, localOnly) {
+  const ids = localOnly.profileEntryIds
+  const seen = new Set()
+  function visit(entries, groupConfig = false, localOwner = false) {
+    for (const entry of entries) {
+      const belongsToLocalPlugin = localOwner || selectLocalPatchRows([{ ...entry, insert: undefined }], localOnly, true).length > 0
+      if (ids.has(entry?.id)) {
+        if (groupConfig || Array.isArray(entry.insert) || seen.has(entry.id) || belongsToLocalPlugin) {
+          throw new Error('Ambiguous machine-local profile entry: ' + entry.id)
+        }
+        seen.add(entry.id)
+      }
+      if (Array.isArray(entry?.insert)) visit(entry.insert, groupConfig, belongsToLocalPlugin)
+      if (entry?.group && Array.isArray(entry.config)) visit(entry.config, true, belongsToLocalPlugin)
+    }
+  }
+  visit(rows)
+}
+
+/** Replace protected rows with the owner's raw rows, including explicit absence and insert placement. */
+function retainProfileEntries(rows, ownerRows, localOnly) {
+  if (!localOnly.profileEntryIds?.size) return rows
+  validateProfileEntryOwnership(rows, localOnly)
+  validateProfileEntryOwnership(ownerRows, localOnly)
+  const selection = { entryIds: localOnly.profileEntryIds, names: new Set() }
+  function identity(row) {
+    return Array.isArray(row?.insert) ? [row.id ?? null, row.insert.map(identity)] : [row?.id ?? null, row?.name ?? null]
+  }
+  function retain(current, owner) {
+    const result = selectLocalPatchRows(current, selection, false)
+    for (const [index, row] of owner.entries()) {
+      const [held] = selectLocalPatchRows([row], selection, true)
+      if (held === undefined) continue
+      const [ordinary] = selectLocalPatchRows([row], selection, false)
+      if (ordinary === undefined) {
+        result.splice(index, 0, held)
+        continue
+      }
+      // A mixed insert has a stable counterpart only when its unprotected entry identities match.
+      const anchor = JSON.stringify(identity(ordinary))
+      const matches = result.flatMap((entry, i) => Array.isArray(entry?.insert) && JSON.stringify(identity(entry)) === anchor ? [i] : [])
+      if (matches.length !== 1) throw new Error('Ambiguous machine-local profile insert group')
+      const position = matches[0]
+      result[position] = { ...result[position], insert: retain(result[position].insert, row.insert) }
+    }
+    return result
+  }
+  return retain(rows, ownerRows)
 }
 
 async function exportSharedCredentials(dshHome, path, encryptionSecret) {
@@ -272,9 +334,10 @@ export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, prof
   const paths = privateEnvironmentPaths(dataRootPath, safeProfile)
   const profileDir = join(dshHome, 'profiles', safeProfile)
   const settingsSource = await readText(join(dshHome, 'settings.yaml'))
+  const profilePatchSource = await readText(join(profileDir, 'cordis.patch.yml'))
   const profileConfig = settingsSource === ''
   const effectiveSettings = profileConfig
-    ? settingsFromProfile(await readText(join(profileDir, 'cordis.patch.yml')))
+    ? settingsFromProfile(profilePatchSource)
     : parseMapping(settingsSource, 'DSH settings')
   const profileManifest = JSON.parse(await readText(join(profileDir, 'package.json'), true))
   const previousManifestSource = await readText(paths.manifest)
@@ -288,30 +351,35 @@ export async function exportPrivateEnvironment({ dshHomePath, dataRootPath, prof
   const bundles = retainSharedPluginPins(inventory.bundles, previousManifest.bundles ?? [], localOnly.pins, name => name)
   const dependencies = retainSharedPluginPins(inventory.dependencies, previousManifest.dependencies ?? [], localOnly.pins, entry => entry.name)
   const portableSettings = exportSharedSettings({ settings: effectiveSettings, previous: previousSettings, localOnly })
+  const profileRows = profilePatchRows(profilePatchSource)
+  if (localOnly.profileEntryIds?.size) validateProfileEntryOwnership(profileRows, localOnly)
+  const previousProfileRows = localOnly.profileEntryIds?.size && previousManifest.included?.profilePatch
+    ? profilePatchRows(await readText(privateEnvironmentPaths(paths.root, previousManifest.profile).profilePatch, true))
+    : []
+  const portableProfileRows = selectLocalPatchRows(profileRows, localOnly, false).filter(entry => entry?.id !== 'webserver').map(entry => {
+    if (!profileConfig || entry?.config === undefined) return entry
+    const config = exportSharedSettings({ settings: { [entry.id]: entry.config }, previous: previousSettings, localOnly })[entry.id]
+    const result = { ...entry }
+    if (config === undefined) delete result.config
+    else result.config = config
+    return result
+  })
+  const sharedProfileRows = retainProfileEntries(portableProfileRows, previousProfileRows, localOnly)
   const agentPresets = await exportAgentPresets(dshHome, paths.root, previousManifest.agentPresets)
 
   await writeAtomic(paths.settings, stringify(portableSettings))
   const included = {
     instructions: await copyOptional(join(dshHome, 'AGENTS.md'), paths.instructions),
     homePatch: await copyOptional(join(dshHome, 'cordis.patch.yml'), paths.homePatch),
-    profilePatch: await copyOptional(join(profileDir, 'cordis.patch.yml'), paths.profilePatch),
+    profilePatch: profilePatchSource !== '' || sharedProfileRows.length > 0,
   }
   const deleted = Object.keys(included).filter(key => !included[key] && (previousManifest.included?.[key] === true || previousManifest.deleted?.includes(key)))
   for (const key of deleted) await rm(paths[key], { force: true })
-  for (const key of ['homePatch', 'profilePatch']) {
-    if (!included[key]) continue
-    const patch = parseDocument(await readText(paths[key], true)).toJS()
-    if (!Array.isArray(patch)) throw new Error('Profile patch must be an array')
-    const portable = selectLocalPatchRows(patch, localOnly, false).filter(entry => key !== 'profilePatch' || entry?.id !== 'webserver').map(entry => {
-      if (key !== 'profilePatch' || !profileConfig || entry?.config === undefined) return entry
-      const config = exportSharedSettings({ settings: { [entry.id]: entry.config }, previous: previousSettings, localOnly })[entry.id]
-      const result = { ...entry }
-      if (config === undefined) delete result.config
-      else result.config = config
-      return result
-    })
-    await writeAtomic(paths[key], stringify(portable))
+  if (included.homePatch) {
+    const patch = profilePatchRows(await readText(paths.homePatch, true))
+    await writeAtomic(paths.homePatch, stringify(selectLocalPatchRows(patch, localOnly, false)))
   }
+  if (included.profilePatch) await writeAtomic(paths.profilePatch, stringify(sharedProfileRows))
 
   if (!localOnly.preserveLocalCredentials) await exportSharedCredentials(dshHome, paths.credentials, encryptionSecret)
   const credentials = !localOnly.preserveLocalCredentials || previousManifest.included?.credentials === true
@@ -346,16 +414,18 @@ export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, pro
   }
   paths = privateEnvironmentPaths(dataRootPath, manifest.profile)
 
-  const snapshotSettings = sharedSettings(normalizeSettings(parseMapping(await readText(paths.settings, true), 'Private DSH settings')), { localOnlyPlugins: null, preserveLocalCredentials: null, preserveLocalPluginPins: null, ...Object.fromEntries([...localOnly.entryIds].map(id => [id, null])) })
+  const retainedSettingsIds = [...localOnly.entryIds, ...(localOnly.profileEntryIds ?? [])]
+  const snapshotSettings = sharedSettings(normalizeSettings(parseMapping(await readText(paths.settings, true), 'Private DSH settings')), { ...MACHINE_DECLARATIONS, ...Object.fromEntries(retainedSettingsIds.map(id => [id, null])) })
   const currentSource = await readText(join(dshHome, 'settings.yaml'))
   const profileConfig = manifest.settingsStorage === 'profile-config' || (currentSource === '' && existsSync(join(dshHome, 'settings.yaml.imported')))
   const currentSettings = currentSource === '' && profileConfig
     ? settingsFromProfile(await readText(join(profileDir, 'cordis.patch.yml')))
     : currentSource === '' ? {} : parseMapping(currentSource, 'Current DSH settings')
-  const retainedSettings = Object.fromEntries([...localOnly.entryIds].filter(id => Object.hasOwn(currentSettings, id)).map(id => [id, currentSettings[id]]))
+  const retainedSettings = Object.fromEntries(retainedSettingsIds.filter(id => Object.hasOwn(currentSettings, id)).map(id => [id, currentSettings[id]]))
+  const settingsOverrides = Object.fromEntries(Object.entries(localOnly.settings).filter(([id]) => !localOnly.profileEntryIds?.has(id)))
   const configuredLocal = preserveCurrentLocalSettings
-    ? deepMerge(localOnly.settings, pickMachineSettings(currentSettings, localOnly.settings))
-    : localOnly.settings
+    ? deepMerge(settingsOverrides, pickMachineSettings(currentSettings, settingsOverrides))
+    : settingsOverrides
   const localOverlay = deepMerge(deepMerge(pickMachineSettings(currentSettings), configuredLocal), retainedSettings)
   const writes = profileConfig ? [] : [{ path: join(dshHome, 'settings.yaml'), contents: stringify(deepMerge(sharedSettings(snapshotSettings, MACHINE_SETTINGS), localOverlay)) }]
   const imported = {}
@@ -367,8 +437,10 @@ export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, pro
     if (!imported[key]) {
       if (manifest.deleted?.includes(key)) {
         const source = key === 'instructions' ? '' : await readText(target)
-        const retained = source === '' ? [] : selectLocalPatchRows(parseDocument(source).toJS(), localOnly, true)
-        writes.push({ path: target, contents: retained.length ? stringify(retained) : null })
+        const rows = profilePatchRows(source)
+        const retained = selectLocalPatchRows(rows, localOnly, true)
+        const keep = key === 'profilePatch' ? retainProfileEntries(retained, rows, localOnly) : retained
+        writes.push({ path: target, contents: keep.length ? stringify(keep) : null })
       }
       continue
     }
@@ -383,18 +455,21 @@ export async function preparePrivateEnvironment({ dshHomePath, dataRootPath, pro
     }
     if (key === 'profilePatch') {
       const current = await readText(target)
-      const local = current === '' ? [] : parseDocument(current).toJS()
-      const incoming = parseDocument(contents).toJS()
-      if (!Array.isArray(incoming) || !Array.isArray(local)) throw new Error('Profile patches must be arrays')
+      const local = profilePatchRows(current)
+      const incoming = profilePatchRows(contents)
+      if (localOnly.profileEntryIds?.size) validateProfileEntryOwnership(incoming, localOnly)
       if (profileConfig) {
         const settings = deepMerge(sharedSettings(snapshotSettings, MACHINE_SETTINGS), localOverlay)
         for (const [id, config] of Object.entries(settings)) {
+          if (localOnly.profileEntryIds?.has(id)) continue
           let row = incoming.find(entry => entry?.id === id)
           if (row === undefined) { row = { id }; incoming.push(row) }
           row.config = deepMerge(row.config ?? {}, config)
         }
       }
-      contents = stringify([...selectLocalPatchRows(incoming, localOnly, false).filter(entry => entry?.id !== 'webserver'), ...local.filter(entry => entry?.id === 'webserver'), ...selectLocalPatchRows(local, localOnly, true)])
+      const portable = selectLocalPatchRows(incoming, localOnly, false).filter(entry => entry?.id !== 'webserver')
+      const retained = retainProfileEntries(portable, local, localOnly)
+      contents = stringify([...retained, ...local.filter(entry => entry?.id === 'webserver'), ...selectLocalPatchRows(local, localOnly, true)])
     }
     writes.push({ path: target, contents })
   }

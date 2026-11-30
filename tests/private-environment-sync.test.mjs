@@ -354,3 +354,39 @@ for (const storage of ['profile-config', 'settings.yaml']) {
     } finally { await rm(root, { recursive: true, force: true }) }
   })
 }
+
+test('settings-file profile entry holds take precedence over overlapping local overrides', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-held-settings-overrides-'))
+  const source = join(root, 'source'), target = join(root, 'target'), data = join(root, 'data')
+  const incoming = {
+    'held-current': { value: 'shared', remoteExtra: true },
+    'held-absent': { value: 'shared' },
+    ordinary: { value: 'shared', portable: true },
+  }
+  const current = { 'held-current': { value: 'current' }, ordinary: { value: 'current' } }
+  const overlay = stringify({
+    preserveLocalProfileEntries: ['held-current', 'held-absent'],
+    'held-current': { value: 'stale', staleExtra: true },
+    'held-absent': { value: 'stale' },
+    ordinary: { value: 'configured' },
+  })
+  try {
+    for (const home of [source, target]) await write(join(home, 'profiles/web/package.json'), '{}')
+    await write(join(source, 'settings.yaml'), stringify(incoming))
+    await write(join(target, 'private-sync.local.yaml'), overlay)
+    const options = { dataRootPath: data, encryptionSecret: 'synthetic-held-settings-test-key' }
+    await exportPrivateEnvironment({ ...options, dshHomePath: source })
+    for (const preserveCurrentLocalSettings of [false, true]) {
+      await write(join(target, 'settings.yaml'), stringify(current))
+      await importPrivateEnvironment({ ...options, dshHomePath: target, preserveCurrentLocalSettings })
+      const actual = parse(await readFile(join(target, 'settings.yaml'), 'utf8'))
+      assert.deepEqual(actual['held-current'], current['held-current'])
+      assert.equal(Object.hasOwn(actual, 'held-absent'), false)
+      assert.deepEqual(actual.ordinary, { value: preserveCurrentLocalSettings ? 'current' : 'configured', portable: true })
+      assert.equal(await readFile(join(target, 'private-sync.local.yaml'), 'utf8'), overlay)
+    }
+    await exportPrivateEnvironment({ ...options, dshHomePath: target })
+    assert.deepEqual(parse(await readFile(join(data, 'settings.yaml'), 'utf8')), incoming)
+    assert.equal(await readFile(join(target, 'private-sync.local.yaml'), 'utf8'), overlay)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

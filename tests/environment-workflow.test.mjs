@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { parse, stringify } from 'yaml'
 import { chooseEnvironmentConflict, environmentState, synchronizeEnvironment } from '../lib/environment-workflow.js'
 import { importPrivateEnvironmentRepository, publishPrivateEnvironmentRepository } from '../lib/private-plugin-manager.js'
 import { importPrivateEnvironment } from '../scripts/private-environment-sync.mjs'
@@ -256,5 +257,108 @@ test('normal receive and publish keep divergent local pins and upstream shared r
     const state = environmentState(target.home, 'web')
     assert.equal(state.phase, 'ready')
     assert.equal(state.appliedCommit, git(remote, 'rev-parse', 'main'))
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('stale pull and later publish protect profile rows and shared settings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-profile-entry-git-'))
+  const remote = join(root, 'remote.git'), a = join(root, 'a'), b = join(root, 'b')
+  const profilePatch = 'profiles/web/cordis.patch.yml'
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const source = { repository: a, home: join(root, 'source-home') }
+  const target = { repository: b, home: join(root, 'target-home') }
+  const changed = 'fixture-toggle', localOnly = 'fixture-local-row', remoteOnly = 'fixture-shared-row', nested = 'fixture-inserted'
+  const protectedRows = [changed, localOnly, remoteOnly, nested]
+  const write = ({ home }, file, contents) => {
+    const path = join(home, file)
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(path, contents)
+  }
+  const readPatch = ({ home }) => parse(readFileSync(join(home, profilePatch), 'utf8'))
+  const writePatch = (machine, rows) => write(machine, profilePatch, stringify(rows))
+  const run = ({ repository, home }, upload) => {
+    const config = { dataRemoteUrl: remote, dataLocalPath: repository }
+    return (upload ? publishPrivateEnvironmentRepository : importPrivateEnvironmentRepository)(config, { dshHome: home, profile: 'web' })
+  }
+  const remotePatch = () => parse(git(remote, 'show', 'main:' + profilePatch))
+  const comparison = rows => rows.filter(row => protectedRows.includes(row.id) || row.insert)
+  const sharedPatch = revision => [
+    { id: changed, disabled: false, config: { value: 'shared-' + revision, extra: true } },
+    { id: remoteOnly, disabled: false, config: { value: 'shared-only' } },
+    { insert: [
+      { id: 'fixture-sibling', name: 'example-sibling' },
+      { id: nested, name: 'example-inserted', config: { value: 'shared-inserted-' + revision } },
+    ] },
+    { id: 'fixture-portable', config: { value: revision } },
+  ]
+  const machinePatch = [
+    { id: changed, disabled: true, isolate: ['fixture-scope'], config: { value: 'machine-private' } },
+    { id: localOnly, disabled: true, config: { value: 'machine-private' } },
+    { insert: [
+      { id: nested, name: 'example-inserted', disabled: true, config: { value: 'machine-private' } },
+      { id: 'fixture-sibling', name: 'example-sibling' },
+    ] },
+    { id: 'fixture-portable', config: { value: 'initial' } },
+  ]
+  try {
+    mkdirSync(remote)
+    git(remote, 'init', '--bare', '--initial-branch=main')
+    git(root, 'clone', '--config', 'core.autocrlf=false', remote, a)
+    git(a, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '--allow-empty', '-m', 'initial')
+    git(a, 'push', '-u', 'origin', 'main')
+    for (const machine of [source, target]) {
+      write(machine, 'profiles/web/package.json', JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }))
+      write(machine, 'private-sync.key', 'synthetic-profile-entry-key\n')
+    }
+    writePatch(source, sharedPatch('initial'))
+    assert.equal((await run(source, true)).operation.state, 'succeeded')
+    git(root, 'clone', '--config', 'core.autocrlf=false', remote, b)
+    writePatch(target, machinePatch)
+    const existingOverlay = stringify({
+      preserveLocalProfileEntries: protectedRows,
+      preserveLocalCredentials: true,
+      [changed]: { value: 'stale-config', staleExtra: true },
+      [remoteOnly]: { value: 'stale-config' },
+      'fixture-portable': { localOnlySetting: 'ordinary-override' },
+    })
+    write(target, 'private-sync.local.yaml', existingOverlay)
+    assert.equal((await run(target, false)).operation.state, 'succeeded')
+    const applied = environmentState(target.home, 'web')
+    writePatch(source, sharedPatch('next'))
+    assert.equal((await run(source, true)).operation.state, 'succeeded')
+
+    // The previous export is already merged. This fixture resumes a conflict phase with a clean Git index.
+    write(target, 'profiles/web/.dsh-environment-operation.json', JSON.stringify({
+      ...applied, phase: 'conflict', conflictResumePhase: 'merging', upload: false,
+    }))
+    const pulled = await run(target, false)
+    assert.equal(pulled.operation.state, 'succeeded')
+    const retained = readPatch(target)
+    assert.deepEqual(comparison(retained), comparison(machinePatch))
+    assert.deepEqual(retained.find(row => row.id === 'fixture-portable').config, { value: 'next', localOnlySetting: 'ordinary-override' })
+    assert.equal(environmentState(target.home, 'web').phase, 'ready')
+
+    retained.find(row => row.id === 'fixture-portable').config.value = 'published'
+    writePatch(target, retained)
+    const ciphertext = git(remote, 'rev-parse', 'main:credentials.enc.json')
+    assert.equal((await run(target, true)).operation.state, 'succeeded')
+    const uploaded = remotePatch()
+    assert.deepEqual(comparison(uploaded), comparison(sharedPatch('next')))
+    const settings = parse(git(remote, 'show', 'main:settings.yaml'))
+    assert.deepEqual(settings[changed], { value: 'shared-next', extra: true })
+    assert.deepEqual(settings[remoteOnly], { value: 'shared-only' })
+    assert.equal(settings['fixture-portable'].value, 'published')
+    assert.equal(Object.hasOwn(settings, localOnly), false)
+    assert.equal(git(remote, 'rev-parse', 'main:credentials.enc.json'), ciphertext)
+    assert.equal(git(remote, 'ls-tree', '--name-only', 'main', 'private-sync.local.yaml'), '')
+    assert.deepEqual(comparison(readPatch(target)), comparison(machinePatch))
+    assert.equal(readFileSync(join(target.home, 'private-sync.local.yaml'), 'utf8'), existingOverlay)
+    assert.equal(environmentState(target.home, 'web').appliedCommit, git(remote, 'rev-parse', 'main'))
+
+    writePatch(target, [...readPatch(target), { id: changed, disabled: false }])
+    const beforeRejectedPublish = git(remote, 'rev-parse', 'main')
+    await assert.rejects(run(target, true), /Ambiguous machine-local profile entry: fixture-toggle/)
+    assert.equal(git(b, 'status', '--porcelain'), '')
+    assert.equal(git(remote, 'rev-parse', 'main'), beforeRejectedPublish)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

@@ -1,5 +1,9 @@
 # dsh-environment-sync
 
+0.8.8 支持在本机 DSH Home 的 `private-sync.local.yaml` 中设置 `preserveLocalProfileEntries: [example-entry]`。接收后，指定的 profile 补丁行及其设置以本机为准，包括原有启停属性和缺失状态。发布沿用 Git 基线中对应的共享行和设置。同一 ID 另有普通设置覆盖时，以当前本机行或设置命名空间为准，覆盖配置留在原文件。`localOnlyPlugins` 使用独立的条目 ID。重复行和无法定位的混合插入组会停止同步。
+
+Version 0.8.8 accepts `preserveLocalProfileEntries: [example-entry]` in the DSH Home `private-sync.local.yaml`. Receive keeps the local profile rows and their settings, including disabled metadata and absent rows. Publish retains the corresponding raw shared rows and settings from the Git baseline. If an ordinary settings override also names a protected ID, the current local row or settings namespace takes precedence. The override stays in the local file. Use distinct IDs for `localOnlyPlugins`. Duplicate rows and mixed insert groups without a matching anchor stop the operation.
+
 0.8.7 支持在本机 DSH Home 的 `private-sync.local.yaml` 中使用 `preserveLocalPluginPins: [example-plugin]`。列出的共享插件保留本机现有安装和启用状态。发布沿用 Git 基线里的插件固定来源及其环境依赖和 bundle 记录。远端新增或删除记录照常合并，不会借本机安装补写或复原缺失记录。本机尚未安装的条目继续留空，普通设置同步照常运行。默认无保留项，不能与 `localOnlyPlugins` 重复声明。
 
 Version 0.8.7 accepts `preserveLocalPluginPins: [example-plugin]` in the DSH Home `private-sync.local.yaml`. Listed shared plugins keep their local installation and enabled bundle state. Publish retains their shared pin, environment dependency and bundle records from the Git baseline. Remote additions and deletions still merge, and publish does not add missing shared records from local installations. Missing local installations remain absent. Normal settings synchronization continues. The list is empty by default and cannot overlap `localOnlyPlugins`.

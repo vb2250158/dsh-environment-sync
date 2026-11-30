@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.8 (2026-11-30)
+
+- Retain selected machine-local profile entries on receive and their corresponding shared rows and settings on publish.
+- 接收时保留指定的本机 profile 补丁行，上传时沿用对应的共享行和设置。
+
 ## 0.8.7 (2026-11-30)
 
 - Keep selected shared plugin pins on a single computer while retaining the Git baseline pin and inventory records during upload.
