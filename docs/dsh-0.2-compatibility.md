@@ -1,6 +1,6 @@
-# DSH 0.2 compatibility
+# DSH host compatibility
 
-This release requires DSH 0.2.1-alpha.1 or a compatible 0.2 release. The verified upstream revision is 5badb15009ae1756c3afe0ae0cef1faafc290ccc.
+This release supports DSH 0.3.0-rc.2 source Web and retains the existing DSH 0.2 peer ranges. The verified Core revision is c2cdf419bb3a33e21dccc0879a1072cc2f5e9ac1. The Remote service uses the active Host protocol even when another installed package carries an older copy. The plugin configuration opens from the native Plugins panel.
 
 The installer removes official packages deleted by upstream. Environment export reads profile configuration after settings.yaml is imported; import preserves machine-local paths and writes the profile configuration without recreating settings.yaml.
 

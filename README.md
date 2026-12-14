@@ -76,7 +76,7 @@ Desktop 安装期间临时设置 `saveExact`，结束后恢复该设置并保留
 
 Web 与 Desktop 共用插件版本清单、主题、模型和其他可移植设置；清单中的 `profile` 标记导出来源，不阻止这两种宿主相互导入。实际安装写入明确指定的目标 profile，不复制 `node_modules`。源 profile patch 的可移植设置与启停配置应用到目标，目标自身的 Web Server 配置保留；随应用提供的必需 bundle 不被替换。Desktop 安装不提前启用新包，环境应用后再同步 bundle 选择，完全退出并重新打开后生效，关闭窗口仅隐藏应用。外部脚本不能用源码 CLI 修改 Desktop profile。
 
-This release requires DSH 0.2.1-alpha.1 or a compatible 0.2 release. See [compatibility details](docs/dsh-0.2-compatibility.md).
+This release supports DSH 0.3.0-rc.2 source Web and retains the existing DSH 0.2 peer ranges. See [compatibility details](docs/dsh-0.2-compatibility.md).
 
 通过 Git 同步整套 DSH 插件与共享配置。公开和私有插件均使用固定提交，私有环境仓库保存清单、配置和加密凭据；聊天、附件、运行日志和本机资料库不上传。
 

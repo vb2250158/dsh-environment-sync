@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.9 (2026-12-15)
+
+- Support DSH 0.3.0-rc.2 source Web by using the Host Remote protocol and preserving the native Plugins panel. Existing shared pins, machine-specific overrides and encrypted credential handling stay intact.
+
 ## 0.8.8 (2026-11-30)
 
 - Retain selected machine-local profile entries on receive and their corresponding shared rows and settings on publish.
