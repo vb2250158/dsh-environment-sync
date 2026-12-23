@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-  [switch]$Restart
+  [switch]$Restart,
+  [ValidateRange(1,2147483647)][int]$StartupTimeoutSeconds = 300,
+  [ValidateRange(0,2147483647)][int]$MaxOldSpaceSizeMiB = 0
 )
 
 $runtimeHelpers = Join-Path $PSScriptRoot 'dsh-web-runtime.ps1'
@@ -56,9 +58,9 @@ function Test-NodeRuntimeCompatible {
 function Test-DshWebHealth {
   $probeUri = "http://127.0.0.1:$port/"
   if (Test-Path -LiteralPath $standardOutputLog -PathType Leaf) {
-    $launch = Get-Content -LiteralPath $standardOutputLog -Tail 20 |
-      Select-String -Pattern 'dsh web: (http://127\.0\.0\.1:[0-9]+/\?token=[A-Za-z0-9_-]+)' |
-      Select-Object -Last 1
+    # The launcher truncates stdout on each start. Later plugin logs can be arbitrarily long.
+    $launch = Select-String -LiteralPath $standardOutputLog -Pattern ('dsh web: (http://127\.0\.0\.1:' + $port + '/\?token=[A-Za-z0-9_-]+)') |
+      Select-Object -First 1
     if ($null -ne $launch) {
       $candidate = [Uri]$launch.Matches[0].Groups[1].Value
       if ($candidate.Port -eq $port) { $probeUri = $candidate.AbsoluteUri }
@@ -74,26 +76,50 @@ function Test-DshWebHealth {
   }
 }
 
+function Wait-DshWebReady {
+  param([Parameter(Mandatory=$true)]$Process)
+  $deadline = (Get-Date).AddSeconds($StartupTimeoutSeconds)
+  do {
+    if ($Process.HasExited) { throw "DSH exited during startup. See $standardErrorLog" }
+    $owners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    if ($owners.Count -gt 0) {
+      if (@($owners | Where-Object { $_.OwningProcess -ne $Process.Id }).Count) {
+        throw "Port $port is occupied by another process."
+      }
+      if (Test-DshWebHealth) { return }
+    }
+    Start-Sleep -Seconds 1
+  } while ((Get-Date) -lt $deadline)
+  throw "DSH did not become healthy on port $port. See $standardErrorLog"
+}
+
 try {
   $lockTaken = $mutex.WaitOne([TimeSpan]::FromSeconds(2))
   if (-not $lockTaken) { exit 0 }
 
   $restartRequired = $Restart -or (Test-Path -LiteralPath $restartMarker -PathType Leaf)
+  $standardErrorLog = Join-Path $dshHome 'logs\web-host.stderr.log'
+  $node = Resolve-DshNodeRuntime
+  $hosts = @(Get-DshWebHostProcesses -NodePath $node -Port $port)
+  if ($hosts.Count -gt 1) { throw "Multiple DSH Web processes match port $port." }
   $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
-  if ($listeners.Count -gt 0 -and -not $restartRequired) {
-    if (Test-DshWebHealth) { exit 0 }
+  if ($listeners.Count -and (!$hosts.Count -or @($listeners | Where-Object { $_.OwningProcess -ne $hosts[0].ProcessId }).Count)) {
+    throw "Port $port is occupied by another process."
+  }
+  if ($hosts.Count -and -not $restartRequired) {
+    Wait-DshWebReady -Process (Get-Process -Id $hosts[0].ProcessId -ErrorAction Stop)
+    exit 0
   }
 
   # Everything that can fail is checked while the current host is still up.
-  $node = Resolve-DshNodeRuntime
   $compatible = Test-NodeRuntimeCompatible -NodePath $node -Root $sourceRoot
   if ($compatible -eq $false) {
     throw "Node runtime $node cannot load the harness native addons (ABI mismatch). The running DSH instance was left untouched. Set DSH_NODE_BIN to a matching runtime, or rebuild the addons for this one."
   }
 
-  $listeners | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
-  Get-DshWebHostProcesses -NodePath $node -Port $port |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  if ($hosts.Count -and $restartRequired) {
+    $hosts | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop }
+  }
   $stopDeadline = (Get-Date).AddSeconds(15)
   while (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -gt 0 -and (Get-Date) -lt $stopDeadline) {
     Start-Sleep -Milliseconds 250
@@ -104,20 +130,13 @@ try {
 
   $logDirectory = Join-Path $dshHome 'logs'
   New-Item -ItemType Directory -Force -Path $logDirectory | Out-Null
-  $standardOutputLog = Join-Path $logDirectory 'web-host.stdout.log'
-  $standardErrorLog = Join-Path $logDirectory 'web-host.stderr.log'
   $env:NODE_USE_ENV_PROXY = '1'
-  $process = Start-Process -FilePath $node -ArgumentList @('--import', 'tsx/esm', 'apps/cli/src/bin.ts', 'web', '--no-open', '--port', "$port") -WorkingDirectory $sourceRoot -WindowStyle Hidden -RedirectStandardOutput $standardOutputLog -RedirectStandardError $standardErrorLog -PassThru
-  $startDeadline = (Get-Date).AddSeconds(45)
-  do {
-    if ($process.HasExited) { throw "DSH exited during startup. See $standardErrorLog" }
-    if (Test-DshWebHealth) {
-      Remove-Item -LiteralPath $restartMarker -Force -ErrorAction SilentlyContinue
-      exit 0
-    }
-    Start-Sleep -Seconds 1
-  } while ((Get-Date) -lt $startDeadline)
-  throw "DSH did not become healthy on port $port. See $standardErrorLog"
+  $arguments = @('--import', 'tsx/esm', 'apps/cli/src/bin.ts', 'web', '--no-open', '--port', "$port")
+  if ($MaxOldSpaceSizeMiB) { $arguments = @("--max-old-space-size=$MaxOldSpaceSizeMiB") + $arguments }
+  $process = Start-Process -FilePath $node -ArgumentList $arguments -WorkingDirectory $sourceRoot -WindowStyle Hidden -RedirectStandardOutput $standardOutputLog -RedirectStandardError $standardErrorLog -PassThru
+  Wait-DshWebReady -Process $process
+  Remove-Item -LiteralPath $restartMarker -Force -ErrorAction SilentlyContinue
+  exit 0
 } finally {
   if ($lockTaken) { $mutex.ReleaseMutex() | Out-Null }
   if ($null -ne $mutex) { $mutex.Dispose() }

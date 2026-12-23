@@ -97,6 +97,93 @@ test('a standalone ensure copy without its helper fails before touching any Home
   await assert.rejects(access(join(root, 'home')), { code: 'ENOENT' })
 })
 
+test('Windows Web startup tolerates long launches and keeps slow or unrelated live processes untouched', { skip: !windows }, async t => {
+  const root = await fixture(t)
+  const boot = join(root, 'startup.ps1')
+  const source = join(root, 'apps', 'cli', 'src')
+  await mkdir(source, { recursive: true })
+  await writeFile(join(source, 'bin.ts'), '// synthetic entry\n')
+  await mkdir(join(root, 'logs'))
+  await writeFile(join(root, 'logs', 'web-host.stdout.log'), [
+    ...Array(32).fill('startup'),
+    'dsh web: http://127.0.0.1:15379/?token=wrong_port',
+    'dsh web: http://127.0.0.1:15380/?token=synthetic_fixture',
+    ...Array(90).fill('background job'),
+  ].join('\n'))
+  await writeFile(boot, String.raw`
+$ErrorActionPreference = 'Stop'
+$global:seconds = 0
+$global:launches = 0
+$global:probes = 0
+$global:stops = 0
+$global:inUse = $env:CASE -ne 'cold'
+$global:fakePid = 172901
+$global:node = $env:DSH_NODE_BIN
+function Get-Date { return ([datetime]'2025-01-01').AddSeconds($global:seconds) }
+function Start-Sleep { param($Seconds,$Milliseconds); $global:seconds += 5; if ($global:seconds -gt 400) { throw 'exceeded test budget' } }
+function Get-NetTCPConnection {
+  [CmdletBinding()] param($LocalPort,$State)
+  if ($env:CASE -eq 'foreign') { return [pscustomobject]@{ OwningProcess=172902 } }
+  if ($global:inUse -or ($global:launches -and $global:seconds -ge 70)) { return [pscustomobject]@{ OwningProcess=$global:fakePid } }
+}
+function Get-CimInstance {
+  param($ClassName,$Filter)
+  if ($global:inUse -or $global:launches) {
+    return [pscustomobject]@{ ProcessId=$global:fakePid; ExecutablePath=$global:node; CommandLine=('"'+$global:node+'" --max-old-space-size=8192 --import tsx/esm apps/cli/src/bin.ts web --no-open --port 15380') }
+  }
+}
+function Get-Process {
+  [CmdletBinding()] param($Id)
+  if ($Id -ne $global:fakePid) { throw 'unexpected process identity' }
+  return [pscustomobject]@{ Id=$global:fakePid; HasExited=$false }
+}
+function Stop-Process { $global:stops++; throw 'unexpected process stop' }
+function Start-Process {
+  param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle,$RedirectStandardOutput,$RedirectStandardError,[switch]$PassThru)
+  if ($global:inUse -or (++$global:launches) -gt 1) { throw 'duplicate start' }
+  if ($ArgumentList[0] -ne '--max-old-space-size=8192' -or $WindowStyle -ne 'Hidden') { throw 'unexpected launch flags' }
+  return [pscustomobject]@{ Id=$global:fakePid; HasExited=$false }
+}
+function Invoke-WebRequest {
+  param($Uri,$WebSession,[switch]$UseBasicParsing,$TimeoutSec)
+  $global:probes++
+  if ($Uri -ne 'http://127.0.0.1:15380/?token=synthetic_fixture') { throw 'incorrect probe' }
+  if ($env:CASE -eq 'unready' -or ($env:CASE -eq 'cold' -and $global:seconds -lt 95)) { throw 'still starting' }
+  return [pscustomobject]@{ StatusCode=200 }
+}
+$failure = ''
+try {
+  $options = @{}
+  if ($env:CASE -eq 'cold') { $options.MaxOldSpaceSizeMiB = 8192 }
+  if ($env:CASE -eq 'unready') { $options.StartupTimeoutSeconds = 15 }
+  & $env:TEST_ENSURE @options
+} catch {
+  $failure = $_.Exception.Message
+}
+[pscustomobject]@{ launches=$global:launches; stops=$global:stops; probes=$global:probes; seconds=$global:seconds; failure=$failure } | ConvertTo-Json -Compress
+`)
+  const run = (scenario) => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', boot], {
+    windowsHide: true, timeout: 20_000, encoding: 'utf8',
+    env: { ...process.env, TEST_ENSURE: ensure, CASE: scenario, DSH_NODE_BIN: process.execPath, DSH_SOURCE_ROOT: root, DSH_HOME: root, DSH_WEB_PORT: '15380', DSH_WEB_PROFILE: 'web' },
+  }))
+  const running = run('healthy')
+  assert.equal(running.failure, '')
+  assert.equal(running.launches + running.stops, 0)
+  assert.equal(running.probes, 1)
+  const cold = run('cold')
+  assert.equal(cold.failure, '')
+  assert.equal(cold.launches, 1)
+  assert.equal(cold.stops, 0)
+  assert.ok(cold.seconds >= 95)
+  const failed = run('unready')
+  assert.match(failed.failure, /did not become healthy/)
+  assert.equal(failed.stops + failed.launches, 0)
+  assert.ok(failed.seconds >= 15 && failed.seconds < 30)
+  const busy = run('foreign')
+  assert.match(busy.failure, /occupied/)
+  assert.equal(busy.probes + busy.stops + busy.launches, 0)
+})
+
 test('bootstrap retains only explicit runtime selection and quotes spaces and apostrophes in both launchers', { skip: !windows }, async t => {
   const root = await fixture(t)
   const node = join(root, "DSH Host's.exe")

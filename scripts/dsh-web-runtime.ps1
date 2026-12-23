@@ -55,11 +55,13 @@ public static class DshWebRuntimeCommandLine {
     if ([string]::IsNullOrWhiteSpace($_.ExecutablePath) -or [string]::IsNullOrWhiteSpace($_.CommandLine)) { return $false }
     if (-not [string]::Equals([IO.Path]::GetFullPath($_.ExecutablePath), $node, [StringComparison]::OrdinalIgnoreCase)) { return $false }
     $arguments = [DshWebRuntimeCommandLine]::Parse($_.CommandLine)
-    # ensure-dsh-web starts Node with one --import argument, then the source entry and web command.
-    if ($arguments.Count -lt 6 -or $arguments[1] -cne '--import' -or
-        $arguments[3] -notmatch '(?:^|[\\/])apps[\\/]cli[\\/]src[\\/]bin\.ts$' -or $arguments[4] -cne 'web') { return $false }
+    # Only the optional heap limit can precede the source launcher's --import.
+    $start = 1
+    if ($arguments.Count -gt 1 -and $arguments[1] -cmatch '^--max-old-space-size=[1-9][0-9]*$') { $start++ }
+    if ($arguments.Count -lt ($start + 5) -or $arguments[$start] -cne '--import' -or
+        $arguments[$start+2] -notmatch '(?:^|[\\/])apps[\\/]cli[\\/]src[\\/]bin\.ts$' -or $arguments[$start+3] -cne 'web') { return $false }
     $hostPort = $null
-    for ($index=5; $index -lt $arguments.Count; $index++) {
+    for ($index=$start+4; $index -lt $arguments.Count; $index++) {
       if ($arguments[$index] -ceq '--port' -and ($index+1) -lt $arguments.Count) { $hostPort = $arguments[++$index]; continue }
       if ($arguments[$index] -cmatch '^--port=(.+)$') { $hostPort = $Matches[1] }
     }

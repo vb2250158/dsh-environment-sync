@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.12 (2026-12-24)
+
+- Windows 源码 Web 启动器可从较早的日志行找到当前端口的登录入口。普通启动等待已有进程就绪，保留显式堆上限，遇到其它进程占用端口时停止启动。
+- The Windows source Web launcher finds the login URL even after later log output, waits for a matching process on normal startup, and supports a local heap limit. It reports a port conflict without stopping the other process.
+
 ## 0.8.11 (2026-12-23)
 
 - 插件安装清单新增 Cordis 4.2.2-alpha.3、Schemastery 3.20.2-alpha.3，保留原版本范围。

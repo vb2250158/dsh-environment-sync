@@ -142,6 +142,10 @@ Windows 源码 Web 启动支持用 `DSH_NODE_BIN` 指定版本兼容、具有独
 
 Windows source Web launchers accept `DSH_NODE_BIN` for a compatible Node executable with a deployment-owned name and icon, leaving the system Node unchanged. Resolution remains explicit `DSH_NODE_BIN`, standard installation paths, then `PATH`. Bootstrap records a resolved runtime path in generated startup and recovery scripts only when the user explicitly supplied a nonempty `DSH_NODE_BIN`; otherwise the default remains dynamic. `scripts/dsh-web-runtime.ps1` exports `Resolve-DshNodeRuntime` and `Get-DshWebHostProcesses` for the launcher and local supervisor. Host identification checks the selected executable filename, full path, source Web CLI arguments and port. A custom supervisor must preserve the same selection. Copy the helper alongside any standalone recovery copy of `ensure-dsh-web.ps1`; a missing helper fails explicitly. The launcher does not read `web-supervisor.stop`; existing deployment pause and resume behavior remains unchanged.
 
+Windows 启动器默认等待 300 秒，并在当前 Host 的启动日志中按端口查找登录入口。普通启动遇到同一进程尚未就绪时会继续等待。超时或端口归属不符时会报错并保留原进程。可向 `ensure-dsh-web.ps1` 传入 `-StartupTimeoutSeconds` 调整等待时间，或用 `-MaxOldSpaceSizeMiB` 保留本机 Node 堆上限，默认采用 Node 自身设置。
+
+The Windows launcher waits up to 300 seconds by default and looks up the login URL for the selected port in the current Host log. A normal launch waits for a matching process to finish starting. A timeout or a port owned by another process leaves that process running and reports an error. Pass `-StartupTimeoutSeconds` to `ensure-dsh-web.ps1` to adjust the wait or `-MaxOldSpaceSizeMiB` to retain a local heap limit. Node sets the heap limit by default.
+
 ## 日常操作
 
 ### 接管遗留环境事务（仅维护窗口）
