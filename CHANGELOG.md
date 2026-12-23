@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.10 (2026-12-23)
+
+- 插件安装清单新增 DSH 0.4.0-alpha.1、Cordis 4.2.2-alpha.1、Schemastery 3.20.2-alpha.1，保留原版本范围。
+- The plugin manifest now accepts DSH 0.4.0-alpha.1, Cordis 4.2.2-alpha.1, Schemastery 3.20.2-alpha.1. Previous version ranges remain in the manifest.
+
 ## 0.8.9 (2026-12-15)
 
 - Support DSH 0.3.0-rc.2 source Web by using the Host Remote protocol and preserving the native Plugins panel. Existing shared pins, machine-specific overrides and encrypted credential handling stay intact.
