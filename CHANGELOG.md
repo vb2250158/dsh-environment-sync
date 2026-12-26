@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.13 (2026-12-26)
+
+- 安装清单增加对 DSH 0.4.0-alpha.2、Cordis 4.2.2-alpha.4、Schemastery 3.20.2-alpha.4 的支持，原有版本范围保持不变。
+- The manifest adds support for DSH 0.4.0-alpha.2, Cordis 4.2.2-alpha.4, Schemastery 3.20.2-alpha.4 and retains the previous version ranges.
+
 ## 0.8.12 (2026-12-24)
 
 - Windows 源码 Web 启动器可从较早的日志行找到当前端口的登录入口。普通启动等待已有进程就绪，保留显式堆上限，遇到其它进程占用端口时停止启动。
