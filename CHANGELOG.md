@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.15 (2026-12-29)
+
+- 扩展兼容范围，新增 DSH 0.4.1-alpha.1、Cordis 4.3.1-alpha.1、Schemastery 3.21.1-alpha.1。
+- Add DSH 0.4.1-alpha.1, Cordis 4.3.1-alpha.1, Schemastery 3.21.1-alpha.1 to the supported version ranges.
+
 ## 0.8.14 (2026-12-26)
 
 - 兼容目标：DSH 0.4.0-rc.1。保留已有版本范围，验证待完成。
